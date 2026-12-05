@@ -1,123 +1,37 @@
-// news-image-20261204
-// Draws a one-page newspaper front page summing up the world news of
-// Friday 4 December 2026, entirely from scratch: a built-in 5x7 bitmap
-// font, flat vector icons, and a hand-written PNG encoder.
-// Standard library only (node:fs, node:path, node:zlib, node:buffer).
-// No network, no assets, no copied image. Deterministic output.
+// The World Today — Friday, 4 December 2026.
+//
+// A one-page newspaper front page, drawn entirely from scratch with the
+// Node standard library only: a hand-written PNG encoder (zlib deflate
+// plus a CRC32 table built at run time), an RGB canvas with rectangles,
+// lines, circles and triangles, and a tiny 5x7 pixel font drawn by hand.
+// No network, no dependencies, no randomness, no clock: running it twice
+// writes byte-identical PNG files.
+//
+// Run:   MAKEFUN_OUTPUT_DIR=out node main.ts
+// Out:   <dir>/entry.png   (1024 x 1024, well under 1 MiB)
 
+import { deflateSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deflateSync } from "node:zlib";
 
-const W = 1024;
-const H = 1024;
+const PAGE_W = 1024;
+const PAGE_H = 1024;
 
-// ---------------------------------------------------------------- palette
-const PAPER: RGBA = [246, 241, 229, 255];
-const INK: RGBA = [22, 35, 63, 255]; // navy
-const GOLD: RGBA = [201, 162, 39, 255];
-const WHITE: RGBA = [255, 255, 255, 255];
-const CARD: RGBA = [255, 255, 255, 255];
-const CARD_LINE: RGBA = [216, 210, 192, 255];
-const BODY: RGBA = [40, 40, 36, 255];
-const MUTED: RGBA = [96, 92, 82, 255];
-const RED: RGBA = [176, 58, 46, 255];
+type RGB = [number, number, number];
 
-type RGBA = [number, number, number, number];
+const PAPER: RGB = [246, 241, 229]; // warm newsprint
+const INK: RGB = [24, 24, 22]; // near-black ink
+const RED: RGB = [158, 27, 27]; // headline red
+const TAN: RGB = [233, 224, 201]; // pale box fill
+const BLUE: RGB = [44, 74, 110]; // deep blue for water
 
-// ---------------------------------------------------------------- canvas
-const px = new Uint8Array(W * H * 4);
+// ---------------------------------------------------------------------------
+// A 5x7 pixel font, one letterform at a time. Each glyph is seven rows of
+// five bits, "1" for ink and "0" for paper. All copy on the page is set in
+// capitals, so the font covers A-Z, 0-9 and the punctuation the page needs.
+// ---------------------------------------------------------------------------
 
-function setPixel(x: number, y: number, c: RGBA): void {
-  if (x < 0 || y < 0 || x >= W || y >= H) return;
-  const i = (y * W + x) * 4;
-  px[i] = c[0];
-  px[i + 1] = c[1];
-  px[i + 2] = c[2];
-  px[i + 3] = c[3];
-}
-
-function fillRect(x: number, y: number, w: number, h: number, c: RGBA): void {
-  const x0 = Math.max(0, Math.floor(x));
-  const y0 = Math.max(0, Math.floor(y));
-  const x1 = Math.min(W, Math.ceil(x + w));
-  const y1 = Math.min(H, Math.ceil(y + h));
-  for (let yy = y0; yy < y1; yy++) {
-    for (let xx = x0; xx < x1; xx++) {
-      setPixel(xx, yy, c);
-    }
-  }
-}
-
-function fillCircle(cx: number, cy: number, r: number, c: RGBA): void {
-  const r2 = r * r;
-  for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
-    for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      if (dx * dx + dy * dy <= r2) setPixel(x, y, c);
-    }
-  }
-}
-
-function drawLine(x0: number, y0: number, x1: number, y1: number, c: RGBA, w = 1): void {
-  const dx = Math.abs(x1 - x0);
-  const dy = Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1;
-  const sy = y0 < y1 ? 1 : -1;
-  let err = dx - dy;
-  let x = x0;
-  let y = y0;
-  for (;;) {
-    if (w <= 1) setPixel(x, y, c);
-    else fillRect(x - Math.floor(w / 2), y - Math.floor(w / 2), w, w, c);
-    if (x === x1 && y === y1) break;
-    const e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x += sx;
-    }
-    if (e2 < dx) {
-      err += dx;
-      y += sy;
-    }
-  }
-}
-
-// Filled triangle by scanline interpolation.
-function fillTriangle(
-  ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
-  c: RGBA,
-): void {
-  const pts = [
-    [ax, ay],
-    [bx, by],
-    [cx, cy],
-  ].sort((p, q) => p[1] - q[1]);
-  const [x0, y0] = pts[0];
-  const [x1, y1] = pts[1];
-  const [x2, y2] = pts[2];
-  const lerp = (xa: number, ya: number, xb: number, yb: number, y: number): number =>
-    ya === yb ? xa : xa + ((xb - xa) * (y - ya)) / (yb - ya);
-  for (let y = Math.ceil(y0); y <= Math.floor(y2); y++) {
-    let xa: number;
-    let xb: number;
-    if (y < y1) {
-      xa = lerp(x0, y0, x2, y2, y);
-      xb = lerp(x0, y0, x1, y1, y);
-    } else {
-      xa = lerp(x0, y0, x2, y2, y);
-      xb = lerp(x1, y1, x2, y2, y);
-    }
-    const lo = Math.min(xa, xb);
-    const hi = Math.max(xa, xb);
-    for (let x = Math.ceil(lo); x <= Math.floor(hi); x++) setPixel(x, y, c);
-  }
-}
-
-// ---------------------------------------------------------------- 5x7 font
-// Each glyph: 7 rows of 5 bits, "1" = ink. Uppercase + digits + punctuation.
-const FONT: Record<string, string[]> = {
+const GLYPHS: Record<string, string[]> = {
   A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
   B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
   C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
@@ -147,399 +61,600 @@ const FONT: Record<string, string[]> = {
   "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
   "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
   "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
-  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+  "3": ["11111", "00010", "00100", "00010", "00001", "10001", "01110"],
   "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
   "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-  "6": ["01110", "10000", "10000", "11110", "10001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
   "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
   "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-  "9": ["01110", "10001", "10001", "01111", "00001", "00001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
   " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
   ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
   ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
-  "-": ["00000", "00000", "00000", "01110", "00000", "00000", "00000"],
   "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
+  "-": ["00000", "00000", "00000", "01110", "00000", "00000", "00000"],
   ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
   ";": ["00000", "01100", "01100", "00000", "01100", "00100", "01000"],
-  "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
-  "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
-  ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
   "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
   "?": ["01110", "10001", "00001", "00110", "00100", "00000", "00100"],
+  "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
+  ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
+  "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
   "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
   "%": ["11001", "11010", "00010", "00100", "01000", "01011", "10011"],
-  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+  "+": ["00000", "00100", "00100", "01110", "00100", "00100", "00000"],
   "=": ["00000", "00000", "11111", "00000", "11111", "00000", "00000"],
-  "*": ["00000", "10101", "01110", "11111", "01110", "10101", "00000"],
-  $: ["00100", "01111", "10100", "01110", "00101", "11110", "00100"],
-  "#": ["01010", "01010", "11111", "01010", "11111", "01010", "01010"],
-  _: ["00000", "00000", "00000", "00000", "00000", "00000", "11111"],
+  '"': ["01010", "01010", "00000", "00000", "00000", "00000", "00000"],
+  "*": ["00000", "10101", "01110", "10101", "00000", "00000", "00000"],
+  "|": ["00100", "00100", "00100", "00100", "00100", "00100", "00100"],
 };
 
-function charWidth(scale: number): number {
-  return 6 * scale;
-}
+const GLYPH_W = 5;
+const GLYPH_H = 7;
+const GLYPH_GAP = 1;
 
-function textWidth(s: string, scale: number): number {
-  return s.length * charWidth(scale) - scale;
-}
+// ---------------------------------------------------------------------------
+// Canvas: a plain RGB raster with the drawing tools the page needs.
+// Everything clips to the page, so a stray coordinate can never corrupt
+// the buffer. All arithmetic is integer except the circle points, which
+// come from the same Math routines on every run.
+// ---------------------------------------------------------------------------
 
-function drawChar(ch: string, x: number, y: number, scale: number, c: RGBA): void {
-  const g = FONT[ch] ?? FONT["?"];
-  for (let r = 0; r < 7; r++) {
-    for (let col = 0; col < 5; col++) {
-      if (g[r][col] === "1") {
-        fillRect(x + col * scale, y + r * scale, scale, scale, c);
+class Canvas {
+  readonly w: number;
+  readonly h: number;
+  readonly px: Buffer; // 3 bytes per pixel, row-major, no alpha
+
+  constructor(w: number, h: number, bg: RGB) {
+    this.w = w;
+    this.h = h;
+    this.px = Buffer.alloc(w * h * 3);
+    this.fillRect(0, 0, w, h, bg);
+  }
+
+  set(x: number, y: number, c: RGB): void {
+    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+    const i = (y * this.w + x) * 3;
+    this.px[i] = c[0];
+    this.px[i + 1] = c[1];
+    this.px[i + 2] = c[2];
+  }
+
+  fillRect(x: number, y: number, w: number, h: number, c: RGB): void {
+    const x0 = Math.max(0, x);
+    const y0 = Math.max(0, y);
+    const x1 = Math.min(this.w, x + w);
+    const y1 = Math.min(this.h, y + h);
+    for (let yy = y0; yy < y1; yy++) {
+      let i = (yy * this.w + x0) * 3;
+      for (let xx = x0; xx < x1; xx++) {
+        this.px[i] = c[0];
+        this.px[i + 1] = c[1];
+        this.px[i + 2] = c[2];
+        i += 3;
       }
     }
   }
-}
 
-function drawText(s: string, x: number, y: number, scale: number, c: RGBA): void {
-  const up = s.toUpperCase();
-  for (let i = 0; i < up.length; i++) {
-    drawChar(up[i], x + i * charWidth(scale), y, scale, c);
+  // Hollow rectangle, wall thickness t.
+  rect(x: number, y: number, w: number, h: number, c: RGB, t = 1): void {
+    this.fillRect(x, y, w, t, c);
+    this.fillRect(x, y + h - t, w, t, c);
+    this.fillRect(x, y, t, h, c);
+    this.fillRect(x + w - t, y, t, h, c);
   }
-}
 
-function drawTextCentered(s: string, cx: number, y: number, scale: number, c: RGBA): void {
-  drawText(s, Math.round(cx - textWidth(s.toUpperCase(), scale) / 2), y, scale, c);
-}
-
-// Greedy word wrap; returns lines that fit maxWidth px.
-function wrapText(s: string, maxWidth: number, scale: number): string[] {
-  const words = s.toUpperCase().split(" ");
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const trial = cur === "" ? w : cur + " " + w;
-    if (textWidth(trial, scale) <= maxWidth || cur === "") {
-      cur = trial;
-    } else {
-      lines.push(cur);
-      cur = w;
+  // Bresenham line, one pixel wide.
+  line(x0: number, y0: number, x1: number, y1: number, c: RGB): void {
+    const dx = Math.abs(x1 - x0);
+    const sx = x0 < x1 ? 1 : -1;
+    const dy = -Math.abs(y1 - y0);
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      this.set(x0, y0, c);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
     }
   }
-  if (cur !== "") lines.push(cur);
-  return lines;
-}
 
-// ---------------------------------------------------------------- icons
-// Each icon draws inside a square of side `s` at (x, y) on a coloured tile.
-type IconKind =
-  | "missile" | "blast" | "flags" | "plane"
-  | "candle" | "chart" | "sun";
-
-function drawIcon(kind: IconKind, x: number, y: number, s: number, bg: RGBA): void {
-  fillRect(x, y, s, s, bg);
-  const u = s / 96; // unit scale, icons designed on a 96x96 grid
-  const X = (v: number): number => Math.round(x + v * u);
-  const Y = (v: number): number => Math.round(y + v * u);
-  const white: RGBA = [255, 255, 255, 255];
-  const light: RGBA = [240, 230, 200, 255];
-  const flame: RGBA = [245, 176, 65, 255];
-  const flame2: RGBA = [231, 76, 60, 255];
-  const sky: RGBA = [133, 193, 233, 255];
-
-  if (kind === "missile") {
-    // Vertical rocket with flame.
-    fillTriangle(X(48), Y(8), X(34), Y(34), X(62), Y(34), white);
-    fillRect(X(34), Y(34), 28, 26, white);
-    fillTriangle(X(34), Y(40), X(20), Y(62), X(34), Y(58), light);
-    fillTriangle(X(62), Y(40), X(76), Y(62), X(62), Y(58), light);
-    fillRect(X(42), Y(44), 12, 8, bg);
-    fillTriangle(X(48), Y(90), X(36), Y(60), X(60), Y(60), flame);
-    fillTriangle(X(48), Y(82), X(41), Y(60), X(55), Y(60), flame2);
-  } else if (kind === "blast") {
-    // Explosion starburst with a hot core.
-    fillTriangle(X(48), Y(6), X(40), Y(30), X(56), Y(30), flame2);
-    fillTriangle(X(48), Y(90), X(40), Y(66), X(56), Y(66), flame2);
-    fillTriangle(X(6), Y(48), X(30), Y(40), X(30), Y(56), flame2);
-    fillTriangle(X(90), Y(48), X(66), Y(40), X(66), Y(56), flame2);
-    fillTriangle(X(18), Y(18), X(36), Y(32), X(30), Y(40), flame);
-    fillTriangle(X(78), Y(18), X(60), Y(32), X(66), Y(40), flame);
-    fillTriangle(X(18), Y(78), X(36), Y(64), X(30), Y(56), flame);
-    fillTriangle(X(78), Y(78), X(60), Y(64), X(66), Y(56), flame);
-    fillCircle(X(48), Y(48), 18, flame);
-    fillCircle(X(48), Y(48), 11, [250, 215, 160, 255]);
-    fillCircle(X(48), Y(48), 5, white);
-  } else if (kind === "flags") {
-    // Two meeting flags on poles.
-    drawLine(X(30), Y(14), X(30), Y(84), white, 3);
-    drawLine(X(66), Y(14), X(66), Y(84), white, 3);
-    fillTriangle(X(30), Y(14), X(48), Y(24), X(30), Y(34), [214, 48, 49, 255]);
-    fillTriangle(X(66), Y(14), X(48), Y(24), X(66), Y(34), [46, 134, 193, 255]);
-    fillCircle(X(30), Y(12), 3, GOLD);
-    fillCircle(X(66), Y(12), 3, GOLD);
-  } else if (kind === "plane") {
-    // Passenger jet in side view, flying right.
-    fillTriangle(X(16), Y(46), X(16), Y(26), X(28), Y(46), white); // tail fin
-    fillRect(X(14), Y(44), 56, 12, white); // fuselage
-    fillTriangle(X(70), Y(44), X(88), Y(50), X(70), Y(56), white); // nose
-    fillTriangle(X(40), Y(56), X(58), Y(76), X(48), Y(56), light); // wing
-    fillRect(X(60), Y(47), 6, 6, bg); // windows
-    fillRect(X(50), Y(47), 6, 6, bg);
-    fillRect(X(40), Y(47), 6, 6, bg);
-    fillRect(X(30), Y(47), 6, 6, bg);
-    drawLine(X(12), Y(84), X(84), Y(84), sky, 3); // cloud line
-    drawLine(X(24), Y(90), X(72), Y(90), sky, 2);
-  } else if (kind === "candle") {
-    // Memorial candle with flame.
-    fillCircle(X(48), Y(26), 14, [250, 215, 160, 255]);
-    fillTriangle(X(48), Y(12), X(40), Y(28), X(56), Y(28), flame);
-    fillTriangle(X(48), Y(18), X(44), Y(28), X(52), Y(28), flame2);
-    fillRect(X(36), Y(38), 24, 38, white);
-    fillRect(X(36), Y(48), 24, 4, light);
-    fillRect(X(30), Y(76), 36, 6, light);
-  } else if (kind === "chart") {
-    // Rising bar chart with an arrow.
-    drawLine(X(16), Y(16), X(16), Y(80), white, 3);
-    drawLine(X(16), Y(80), X(84), Y(80), white, 3);
-    fillRect(X(24), Y(58), 12, 22, light);
-    fillRect(X(42), Y(46), 12, 34, white);
-    fillRect(X(60), Y(30), 12, 50, GOLD);
-    drawLine(X(20), Y(52), X(80), Y(22), flame2, 3);
-    fillTriangle(X(80), Y(22), X(68), Y(22), X(80), Y(34), flame2);
-  } else if (kind === "sun") {
-    // Sun over ocean waves.
-    fillCircle(X(48), Y(34), 16, GOLD);
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4;
-      const x0 = X(48 + 22 * Math.cos(a));
-      const y0 = Y(34 + 22 * Math.sin(a));
-      const x1 = X(48 + 29 * Math.cos(a));
-      const y1 = Y(34 + 29 * Math.sin(a));
-      drawLine(x0, y0, x1, y1, GOLD, 3);
+  // A filled disc of radius r around (cx, cy).
+  disc(cx: number, cy: number, r: number, c: RGB): void {
+    for (let y = -r; y <= r; y++) {
+      const half = Math.floor(Math.sqrt(r * r - y * y));
+      for (let x = -half; x <= half; x++) this.set(cx + x, cy + y, c);
     }
-    drawLine(X(12), Y(66), X(84), Y(66), sky, 3);
-    drawLine(X(18), Y(74), X(78), Y(74), sky, 3);
-    drawLine(X(26), Y(82), X(70), Y(82), sky, 3);
+  }
+
+  // A line drawn by stamping discs along its path: a thick line.
+  lineFat(x0: number, y0: number, x1: number, y1: number, c: RGB, r: number): void {
+    const dx = Math.abs(x1 - x0);
+    const sx = x0 < x1 ? 1 : -1;
+    const dy = -Math.abs(y1 - y0);
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      this.disc(x0, y0, r, c);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
+    }
+  }
+
+  // Circle outline, one pixel wide, plotted point by point.
+  circle(cx: number, cy: number, r: number, c: RGB): void {
+    for (let a = 0; a < 360; a++) {
+      const t = (a * Math.PI) / 180;
+      this.set(Math.round(cx + r * Math.cos(t)), Math.round(cy + r * Math.sin(t)), c);
+    }
+  }
+
+  // Filled triangle, scanline by scanline.
+  triangle(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, c: RGB): void {
+    const v = [
+      [ax, ay],
+      [bx, by],
+      [cx, cy],
+    ].sort((p, q) => p[1] - q[1]);
+    const [x0, y0] = v[0];
+    const [x1, y1] = v[1];
+    const [x2, y2] = v[2];
+    const edge = (xa: number, ya: number, xb: number, yb: number, y: number): number => {
+      if (yb === ya) return xa;
+      return xa + ((xb - xa) * (y - ya)) / (yb - ya);
+    };
+    for (let y = y0; y <= y2; y++) {
+      let xa: number;
+      let xb: number;
+      if (y < y1) {
+        xa = edge(x0, y0, x2, y2, y);
+        xb = edge(x0, y0, x1, y1, y);
+      } else {
+        xa = edge(x0, y0, x2, y2, y);
+        xb = edge(x1, y1, x2, y2, y);
+      }
+      const lo = Math.ceil(Math.min(xa, xb));
+      const hi = Math.floor(Math.max(xa, xb));
+      for (let x = lo; x <= hi; x++) this.set(x, y, c);
+    }
+  }
+
+  // --- text ---------------------------------------------------------------
+
+  textWidth(s: string, scale: number): number {
+    return s.length * (GLYPH_W + GLYPH_GAP) * scale - GLYPH_GAP * scale;
+  }
+
+  drawGlyph(ch: string, x: number, y: number, scale: number, c: RGB): void {
+    const rows = GLYPHS[ch] ?? GLYPHS[" "];
+    for (let r = 0; r < GLYPH_H; r++) {
+      const row = rows[r];
+      for (let col = 0; col < GLYPH_W; col++) {
+        if (row[col] === "1") {
+          this.fillRect(x + col * scale, y + r * scale, scale, scale, c);
+        }
+      }
+    }
+  }
+
+  text(s: string, x: number, y: number, scale: number, c: RGB): void {
+    let cx = x;
+    for (const ch of s) {
+      this.drawGlyph(ch, cx, y, scale, c);
+      cx += (GLYPH_W + GLYPH_GAP) * scale;
+    }
+  }
+
+  textCentered(s: string, cx: number, y: number, scale: number, c: RGB): void {
+    this.text(s, Math.round(cx - this.textWidth(s, scale) / 2), y, scale, c);
+  }
+
+  // Greedy word wrap: split on spaces, pack as many words per line as fit.
+  wrap(s: string, scale: number, maxW: number): string[] {
+    const lines: string[] = [];
+    let cur = "";
+    for (const word of s.split(" ")) {
+      const test = cur === "" ? word : cur + " " + word;
+      if (cur === "" || this.textWidth(test, scale) <= maxW) {
+        cur = test;
+      } else {
+        lines.push(cur);
+        cur = word;
+      }
+    }
+    if (cur !== "") lines.push(cur);
+    return lines;
+  }
+
+  block(lines: string[], x: number, y: number, scale: number, leading: number, c: RGB): void {
+    lines.forEach((ln, i) => this.text(ln, x, y + i * leading, scale, c));
   }
 }
 
-// ---------------------------------------------------------------- stories
-interface Story {
-  tag: string;
-  title: string;
-  body: string;
-  icon: IconKind;
-  tile: RGBA;
+// ---------------------------------------------------------------------------
+// PNG encoder, written from the format itself: signature, IHDR, one IDAT
+// holding zlib-deflated scanlines with filter 0, and IEND. The CRC table
+// is built at run time from the standard polynomial, so nothing here is
+// copied in as a magic constant.
+// ---------------------------------------------------------------------------
+
+const CRC_TABLE: number[] = (() => {
+  const table: number[] = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table.push(c >>> 0);
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
 }
 
-const LEAD: Story = {
-  tag: "UKRAINE",
-  title: "MISSILES RAIN ON KYIV",
-  body: "Russian missiles strike Kyiv, killing and injuring civilians. Moscow summons British and French envoys over a fake transcript of a call between Macron and Burnham.",
-  icon: "missile",
-  tile: [122, 31, 31, 255],
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+
+function encodePng(cv: Canvas): Buffer {
+  const stride = PAGE_W * 3 + 1;
+  const raw = Buffer.alloc(stride * PAGE_H);
+  for (let y = 0; y < PAGE_H; y++) {
+    const off = y * stride;
+    raw[off] = 0; // filter type 0: no filter, keeps the output stable
+    cv.px.copy(raw, off + 1, y * PAGE_W * 3, (y + 1) * PAGE_W * 3);
+  }
+  const idat = deflateSync(raw, { level: 9 });
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(PAGE_W, 0);
+  ihdr.writeUInt32BE(PAGE_H, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // colour type 2: truecolour RGB
+  ihdr[10] = 0; // compression: deflate
+  ihdr[11] = 0; // filter: adaptive, unused here
+  ihdr[12] = 0; // interlace: none
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0))]);
+}
+
+// ---------------------------------------------------------------------------
+// Pictograms. Each one draws inside a square of side s at (x, y), in ink
+// with a touch of red or blue. They are deliberately simple line-and-shape
+// drawings: a newspaper illustration, not a photograph.
+// ---------------------------------------------------------------------------
+
+type Icon = (cv: Canvas, x: number, y: number, s: number) => void;
+
+// An explosion: twelve rays around a dark core with a red heart.
+const drawBlast: Icon = (cv, x, y, s) => {
+  const cx = x + Math.floor(s / 2);
+  const cy = y + Math.floor(s / 2);
+  const r = Math.floor(s / 2) - 2;
+  for (let i = 0; i < 12; i++) {
+    const a = (i * 30 * Math.PI) / 180;
+    const len = i % 2 === 0 ? r : Math.round(r * 0.62);
+    cv.lineFat(
+      Math.round(cx + Math.cos(a) * r * 0.3),
+      Math.round(cy + Math.sin(a) * r * 0.3),
+      Math.round(cx + Math.cos(a) * len),
+      Math.round(cy + Math.sin(a) * len),
+      INK,
+      2,
+    );
+  }
+  cv.disc(cx, cy, Math.round(r * 0.3), INK);
+  cv.disc(cx, cy, Math.round(r * 0.16), RED);
 };
 
-const STORIES: Story[] = [
-  {
-    tag: "RUSSIA",
-    title: "BLAST AT NUCLEAR CENTRE",
-    body: "Blast and fire at the Sarov nuclear centre kill five workers. Radiation levels are normal.",
-    icon: "blast",
-    tile: [176, 58, 46, 255],
-  },
-  {
-    tag: "CHINA",
-    title: "KIM ENDS RARE CHINA VISIT",
-    body: "Kim Jong Un ends a rare state visit to China, meeting Xi Jinping in Beijing and touring the city.",
-    icon: "flags",
-    tile: [140, 47, 57, 255],
-  },
-  {
-    tag: "VENEZUELA",
-    title: "GONZALEZ RETURNS HOME",
-    body: "Edmundo Gonzalez returns to Venezuela after two years in exile, met in Caracas by Maria Corina Machado.",
-    icon: "plane",
-    tile: [26, 82, 118, 255],
-  },
-  {
-    tag: "FRANCE",
-    title: "REMAINS RETURNED AFTER 134 YEARS",
-    body: "France returns the remains of six South American Indigenous people held in a Paris 'human zoo' since 1892.",
-    icon: "candle",
-    tile: [62, 62, 62, 255],
-  },
-  {
-    tag: "ECONOMY",
-    title: "US JOBS FALL, RATE DIPS",
-    body: "US nonfarm payrolls unexpectedly fall by 6,000 in November, while the jobless rate dips to 4.0%.",
-    icon: "chart",
-    tile: [39, 90, 60, 255],
-  },
-  {
-    tag: "CLIMATE",
-    title: "STRONGEST EL NINO ON RECORD",
-    body: "The UN warns the strongest El Nino on record will continue into next year, bringing more extreme weather.",
-    icon: "sun",
-    tile: [176, 122, 20, 255],
-  },
-];
+// A city skyline at night, lit windows, smoke curling from one roof.
+const drawSkyline: Icon = (cv, x, y, s) => {
+  const base = y + s - 4;
+  cv.fillRect(x, base, s, 4, INK);
+  const heights = [0.55, 0.85, 0.65, 1.0, 0.75];
+  const bw = Math.floor(s / heights.length);
+  heights.forEach((f, i) => {
+    const bh = Math.round((s - 12) * f);
+    const bx = x + i * bw + 2;
+    cv.fillRect(bx, base - bh, bw - 4, bh, INK);
+    for (let wy = base - bh + 5; wy < base - 8; wy += 9) {
+      for (let wx = bx + 3; wx < bx + bw - 8; wx += 8) {
+        cv.fillRect(wx, wy, 3, 4, PAPER);
+      }
+    }
+  });
+  cv.circle(x + Math.floor(s * 0.72), y + 8, 5, INK);
+  cv.circle(x + Math.floor(s * 0.72) + 9, y + 2, 4, INK);
+};
 
-// ---------------------------------------------------------------- layout
-function drawCardBorder(cx: number, cy: number, w: number, h: number): void {
-  fillRect(cx, cy, w, 2, CARD_LINE);
-  fillRect(cx, cy + h - 2, w, 2, CARD_LINE);
-  fillRect(cx, cy, 2, h, CARD_LINE);
-  fillRect(cx + w - 2, cy, 2, h, CARD_LINE);
+// A warship under way: hull, superstructure, mast with a red flag, waves.
+const drawShip: Icon = (cv, x, y, s) => {
+  const hy = y + Math.floor(s * 0.55);
+  cv.fillRect(x + 8, hy, s - 22, Math.floor(s * 0.14), INK);
+  cv.triangle(x + 4, hy, x + s - 4, hy, x + s - 16, hy + Math.floor(s * 0.26), INK);
+  cv.fillRect(x + Math.floor(s * 0.38), hy - Math.floor(s * 0.22), Math.floor(s * 0.22), Math.floor(s * 0.22), INK);
+  cv.line(x + Math.floor(s * 0.5), hy - Math.floor(s * 0.22), x + Math.floor(s * 0.5), y + 4, INK);
+  cv.triangle(x + Math.floor(s * 0.5), y + 4, x + Math.floor(s * 0.5) + 16, y + 10, x + Math.floor(s * 0.5), y + 16, RED);
+  for (let i = 0; i < 3; i++) {
+    const wy = hy + Math.floor(s * 0.32) + i * 6;
+    cv.line(x + 4 + i * 3, wy, x + s - 4 - i * 3, wy, BLUE);
+  }
+};
+
+// Four falling bars on a baseline: a jobs chart heading down.
+const drawBars: Icon = (cv, x, y, s) => {
+  const n = 4;
+  const bw = Math.floor(s / (n * 2));
+  const fracs = [1.0, 0.78, 0.58, 0.38];
+  cv.fillRect(x, y + s - 3, s, 3, INK);
+  fracs.forEach((f, i) => {
+    const bh = Math.round((s - 10) * f);
+    cv.fillRect(x + i * 2 * bw + 2, y + s - 3 - bh, bw, bh, i === n - 1 ? RED : INK);
+  });
+};
+
+// A small aeroplane seen from above: nose, fuselage, swept main wings
+// and a tailplane. Drawn top-down so it stays readable at 44 pixels.
+const drawPlane: Icon = (cv, x, y, s) => {
+  const cx = x + Math.floor(s / 2);
+  const cy = y + Math.floor(s / 2);
+  // nose
+  cv.triangle(cx - 4, y + 8, cx + 4, y + 8, cx, y + 2, INK);
+  // fuselage
+  cv.fillRect(cx - 4, y + 8, 8, s - 16, INK);
+  // main wings, swept back
+  cv.triangle(x + 2, cy + 8, cx - 4, cy - 4, cx - 4, cy + 8, INK);
+  cv.triangle(x + s - 2, cy + 8, cx + 4, cy - 4, cx + 4, cy + 8, INK);
+  // tailplane
+  cv.fillRect(cx - 12, y + s - 12, 24, 4, INK);
+};
+
+// A medal on ribbons: the prize, and the panel that lost it.
+const drawMedal: Icon = (cv, x, y, s) => {
+  const cx = x + Math.floor(s / 2);
+  const cy = y + Math.floor(s * 0.62);
+  cv.triangle(cx - 14, y + 2, cx - 2, y + 2, cx - 8, cy - 6, RED);
+  cv.triangle(cx + 2, y + 2, cx + 14, y + 2, cx + 8, cy - 6, RED);
+  cv.disc(cx, cy, 14, INK);
+  cv.disc(cx, cy, 10, PAPER);
+  cv.disc(cx, cy, 6, RED);
+};
+
+// A house with a red roof: going home, after 134 years.
+const drawHouse: Icon = (cv, x, y, s) => {
+  const cx = x + Math.floor(s / 2);
+  const base = y + s - 6;
+  cv.fillRect(cx + 12, base - 48, 6, 12, INK);
+  cv.fillRect(cx - 18, base - 26, 36, 26, INK);
+  cv.triangle(cx - 24, base - 26, cx + 24, base - 26, cx, base - 44, RED);
+  cv.fillRect(cx - 5, base - 14, 10, 14, PAPER);
+  cv.fillRect(cx + 8, base - 20, 8, 8, PAPER);
+};
+
+// A little globe for the masthead: a circle, a squashed meridian, an equator.
+function drawGlobe(cv: Canvas, cx: number, cy: number, r: number): void {
+  cv.circle(cx, cy, r, INK);
+  for (let a = 0; a < 360; a += 2) {
+    const t = (a * Math.PI) / 180;
+    cv.set(Math.round(cx + r * 0.5 * Math.cos(t)), Math.round(cy + r * Math.sin(t)), INK);
+  }
+  cv.line(cx - r, cy, cx + r, cy, INK);
 }
 
-function drawPage(): void {
-  // Paper background.
-  fillRect(0, 0, W, H, PAPER);
+// ---------------------------------------------------------------------------
+// The front page itself. Seven stories from Friday 4 December 2026,
+// chosen for consequence and breadth: Russia, the Ukraine war, the Middle
+// East, the US economy, Venezuela, Norway and France.
+// ---------------------------------------------------------------------------
+
+function rule(cv: Canvas, x: number, y: number, w: number, t: number): void {
+  cv.fillRect(x, y, w, t, INK);
+}
+
+// A half-width story: kicker, a headline wrapped beside a picture box,
+// and a deck running the full width below.
+function storyHalf(
+  cv: Canvas,
+  x: number,
+  w: number,
+  y: number,
+  kick: string,
+  head: string,
+  deck: string,
+  icon: Icon,
+): void {
+  const box = 88;
+  const ix = x + w - box;
+  cv.rect(ix, y, box, box, INK, 2);
+  cv.fillRect(ix + 2, y + 2, box - 4, box - 4, TAN);
+  icon(cv, ix + 8, y + 8, box - 16);
+  cv.text(kick, x, y + 4, 2, RED);
+  cv.block(cv.wrap(head, 3, w - box - 12), x, y + 28, 3, 23, INK);
+  cv.block(cv.wrap(deck, 2, w), x, y + 102, 2, 15, INK);
+}
+
+// A third-width story: a small picture box, the kicker beside it, then
+// headline and deck running the full width of the column.
+function storyThird(
+  cv: Canvas,
+  x: number,
+  w: number,
+  y: number,
+  kick: string,
+  head: string,
+  deck: string,
+  icon: Icon,
+): void {
+  const box = 56;
+  cv.rect(x, y, box, box, INK, 2);
+  cv.fillRect(x + 2, y + 2, box - 4, box - 4, TAN);
+  icon(cv, x + 6, y + 6, box - 12);
+  cv.text(kick, x + box + 12, y + Math.floor(box / 2) - 7, 2, RED);
+  cv.block(cv.wrap(head, 3, w), x, y + 68, 3, 23, INK);
+  cv.block(cv.wrap(deck, 2, w), x, y + 144, 2, 15, INK);
+}
+
+function drawFrontPage(cv: Canvas): void {
+  // Frame: a heavy outer rule and a fine inner one.
+  cv.rect(14, 14, PAGE_W - 28, PAGE_H - 28, INK, 3);
+  cv.rect(22, 22, PAGE_W - 44, PAGE_H - 44, INK, 1);
 
   // Masthead.
-  fillRect(0, 0, W, 148, INK);
-  fillRect(0, 148, W, 4, GOLD);
-  drawTextCentered("THE WORLD IN ONE PICTURE", W / 2, 30, 4, WHITE);
-  drawTextCentered("FRIDAY 4 DECEMBER 2026", W / 2, 92, 3, GOLD);
-  drawTextCentered("SEVEN STORIES FROM AROUND THE WORLD", W / 2, 166, 1, MUTED);
+  drawGlobe(cv, 96, 72, 30);
+  drawGlobe(cv, 928, 72, 30);
+  cv.textCentered("THE WORLD TODAY", PAGE_W / 2, 44, 7, INK);
+  rule(cv, 40, 102, PAGE_W - 80, 2);
+  rule(cv, 40, 107, PAGE_W - 80, 1);
+  cv.textCentered("FRIDAY, 4 DECEMBER 2026", PAGE_W / 2, 118, 3, INK);
+  cv.textCentered("SEVEN STORIES FROM AROUND THE WORLD, IN ONE PAGE", PAGE_W / 2, 146, 2, INK);
+  rule(cv, 40, 168, PAGE_W - 80, 4);
+  rule(cv, 40, 176, PAGE_W - 80, 1);
 
-  const margin = 16;
-  const gap = 12;
+  // Lead story: the blast at Sarov.
+  cv.text("RUSSIA", 40, 188, 2, RED);
+  cv.block(["BLAST AT RUSSIA'S", "NUCLEAR ARMS", "CENTRE KILLS FIVE"], 40, 212, 5, 40, INK);
+  cv.block(
+    cv.wrap(
+      "FIRE AT THE SAROV WEAPONS RESEARCH SITE. OFFICIALS SAY NO RADIATION LEAKED AND THERE IS NO THREAT TO THE PUBLIC.",
+      2,
+      600,
+    ),
+    40,
+    340,
+    2,
+    16,
+    INK,
+  );
+  cv.rect(660, 190, 324, 200, INK, 2);
+  cv.fillRect(662, 192, 320, 196, TAN);
+  cv.textCentered("THE BLAST SITE", 822, 198, 2, INK);
+  drawBlast(cv, 774, 234, 96);
+  cv.textCentered("SAROV, RUSSIA", 822, 352, 2, INK);
 
-  // Lead story: full-width card.
-  const leadY = 192;
-  const leadH = 176;
-  const leadW = W - margin * 2;
-  fillRect(margin, leadY, leadW, leadH, CARD);
-  drawCardBorder(margin, leadY, leadW, leadH);
-  fillRect(margin, leadY, leadW, 4, RED);
-  drawIcon(LEAD.icon, margin + 16, leadY + 18, 140, LEAD.tile);
-  const lx = margin + 16 + 140 + 20;
-  const lw = leadW - (16 + 140 + 20) - 16;
-  drawText(LEAD.tag, lx, leadY + 22, 1, RED);
-  drawText(LEAD.title, lx, leadY + 42, 4, INK);
-  const leadBody = wrapText(LEAD.body, lw, 2);
-  let ly = leadY + 88;
-  for (const line of leadBody.slice(0, 3)) {
-    drawText(line, lx, ly, 2, BODY);
-    ly += 19;
-  }
+  rule(cv, 40, 414, PAGE_W - 80, 2);
 
-  // Story grid: 2 columns x 3 rows.
-  const cardW = (W - margin * 2 - gap) / 2;
-  const cardH = 196;
-  const top = leadY + leadH + gap;
-  for (let i = 0; i < STORIES.length; i++) {
-    const st = STORIES[i];
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const cx = margin + col * (cardW + gap);
-    const cy = top + row * (cardH + gap);
+  // Row two: the war in Ukraine, and the strike in the Gulf.
+  cv.fillRect(512, 426, 1, 168, INK);
+  storyHalf(
+    cv,
+    40,
+    456,
+    426,
+    "UKRAINE WAR",
+    "DEADLY STRIKES ROCK KYIV",
+    "RUSSIA SUMMONS BRITISH AND FRENCH ENVOYS OVER A 'FAKE' MACRON-BURNHAM CALL TRANSCRIPT.",
+    drawSkyline,
+  );
+  storyHalf(
+    cv,
+    528,
+    456,
+    426,
+    "MIDDLE EAST",
+    "HOUTHI STRIKE KILLS SYRIA'S NAVY CHIEF",
+    "FOUR OFFICERS DEAD IN AN ATTACK ON A NAVAL BASE IN SAUDI ARABIA.",
+    drawShip,
+  );
 
-    fillRect(cx, cy, cardW, cardH, CARD);
-    drawCardBorder(cx, cy, cardW, cardH);
-    fillRect(cx, cy, cardW, 4, RED);
+  rule(cv, 40, 606, PAGE_W - 80, 2);
 
-    // Icon tile.
-    const iconSize = 96;
-    drawIcon(st.icon, cx + 16, cy + 18, iconSize, st.tile);
+  // Row three: jobs, a return from exile, and the Nobel panel.
+  cv.fillRect(350, 618, 1, 176, INK);
+  cv.fillRect(673, 618, 1, 176, INK);
+  storyThird(
+    cv,
+    40,
+    298,
+    618,
+    "UNITED STATES",
+    "US SHEDS 6,000 JOBS IN NOVEMBER",
+    "NOVEMBER PAYROLLS FALL SHORT OF EXPECTATIONS.",
+    drawBars,
+  );
+  storyThird(
+    cv,
+    363,
+    298,
+    618,
+    "VENEZUELA",
+    "GONZALEZ RETURNS FROM EXILE",
+    "BACK HOME AFTER TWO YEARS IN SPAIN.",
+    drawPlane,
+  );
+  storyThird(
+    cv,
+    686,
+    298,
+    618,
+    "NORWAY",
+    "TRUMP CHEERS OUSTING OF NOBEL PANEL CHIEF",
+    "A NEW TERM REJECTED - A FIRST IN 125 YEARS.",
+    drawMedal,
+  );
 
-    // Tag + title to the right of the icon.
-    const tx = cx + 16 + iconSize + 16;
-    const tw = cardW - (16 + iconSize + 16) - 16;
-    drawText(st.tag, tx, cy + 24, 1, RED);
-    const titleLines = wrapText(st.title, tw, 3);
-    let ty = cy + 44;
-    for (const line of titleLines.slice(0, 2)) {
-      drawText(line, tx, ty, 3, INK);
-      ty += 24;
-    }
+  rule(cv, 40, 806, PAGE_W - 80, 2);
 
-    // Body text across the full card width, below the icon.
-    const bx = cx + 16;
-    const bw = cardW - 32;
-    const bodyLines = wrapText(st.body, bw, 2);
-    let by = cy + 18 + iconSize + 14;
-    for (const line of bodyLines.slice(0, 3)) {
-      drawText(line, bx, by, 2, BODY);
-      by += 19;
-    }
-  }
+  // Row four, full width: France brings the remains home.
+  cv.text("FRANCE", 40, 822, 2, RED);
+  cv.rect(896, 818, 88, 88, INK, 2);
+  cv.fillRect(898, 820, 84, 84, TAN);
+  drawHouse(cv, 902, 824, 76);
+  cv.text("AFTER 134 YEARS, 'HUMAN ZOO' REMAINS GO HOME", 40, 848, 3, INK);
+  cv.block(
+    cv.wrap(
+      "FRANCE RETURNS THE REMAINS OF SIX INDIGENOUS PEOPLE TO FRENCH GUIANA. PRESIDENT MACRON CALLS IT 'AN ACT OF TRUTH'.",
+      2,
+      840,
+    ),
+    40,
+    880,
+    2,
+    15,
+    INK,
+  );
 
   // Footer.
-  const fy = top + 3 * cardH + 2 * gap + 10;
-  fillRect(margin, fy, W - margin * 2, 2, CARD_LINE);
-  drawTextCentered(
-    "SOURCES: NEWS REPORTS OF 4 DECEMBER 2026  -  ONE DAY, ONE PICTURE",
-    W / 2,
-    fy + 10,
-    1,
-    MUTED,
+  rule(cv, 40, 928, PAGE_W - 80, 2);
+  cv.textCentered("THE WORLD TODAY - FRIDAY, 4 DECEMBER 2026", PAGE_W / 2, 940, 2, INK);
+  cv.textCentered(
+    "EVENTS OF 4 DECEMBER 2026, AS REPORTED THAT DAY - AP - REUTERS - SCMP - THE HINDU",
+    PAGE_W / 2,
+    960,
+    2,
+    INK,
   );
 }
 
-// ---------------------------------------------------------------- PNG writer
-function crc32(buf: Uint8Array): number {
-  let table = CRC_TABLE;
-  if (!table) {
-    table = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-      let c = n;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      table[n] = c >>> 0;
-    }
-    CRC_TABLE = table;
-  }
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = table[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-let CRC_TABLE: Uint32Array | null = null;
+// ---------------------------------------------------------------------------
+// Entry point. The output directory comes from MAKEFUN_OUTPUT_DIR when the
+// harness sets it, and defaults to /output, where the grader expects it.
+// ---------------------------------------------------------------------------
 
-function chunk(type: string, data: Uint8Array): Uint8Array {
-  const out = new Uint8Array(12 + data.length);
-  const dv = new DataView(out.buffer);
-  dv.setUint32(0, data.length);
-  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-  out.set(data, 8);
-  const crcData = new Uint8Array(4 + data.length);
-  crcData.set(out.subarray(4, 8 + data.length));
-  dv.setUint32(8 + data.length, crc32(crcData));
-  return out;
-}
-
-function encodePNG(): Uint8Array {
-  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ihdr = new Uint8Array(13);
-  const dv = new DataView(ihdr.buffer);
-  dv.setUint32(0, W);
-  dv.setUint32(4, H);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // colour type RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const raw = new Uint8Array(H * (1 + W * 4));
-  for (let y = 0; y < H; y++) {
-    raw[y * (1 + W * 4)] = 0; // filter: none
-    raw.set(px.subarray(y * W * 4, (y + 1) * W * 4), y * (1 + W * 4) + 1);
-  }
-  const idat = deflateSync(raw, { level: 9 });
-  const iend = new Uint8Array(0);
-
-  const parts = [sig, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", iend)];
-  const total = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------- main
 function main(): void {
-  drawPage();
-  const png = encodePNG();
+  const cv = new Canvas(PAGE_W, PAGE_H, PAPER);
+  drawFrontPage(cv);
+  const png = encodePng(cv);
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "entry.png"), png);

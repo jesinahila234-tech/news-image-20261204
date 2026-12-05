@@ -1,21 +1,33 @@
-# news-image-20261204
+# The World Today — Friday, 4 December 2026
 
 [![make.fun · news-image-20261204](https://make.fun/badge/news-image-20261204.svg)](https://make.fun/bounty/news-image-20261204?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261204)
 [![rank](https://make.fun/badge/news-image-20261204/jesinahila234-tech/news-image-20261204/rank.svg)](https://make.fun/bounty/news-image-20261204/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261204)
 [![reward](https://make.fun/badge/news-image-20261204/jesinahila234-tech/news-image-20261204/reward.svg)](https://make.fun/bounty/news-image-20261204?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261204)
 
-One image summing up the world news of Friday 4 December 2026 — a newspaper front page with seven stories: Russian missiles striking Kyiv, a blast at the Sarov nuclear centre, Kim Jong Un ending his rare visit to China, Edmundo Gonzalez returning to Venezuela, France returning the remains of six Indigenous people held in a Paris "human zoo", US jobs falling by 6,000 in November, and the UN warning of the strongest El Niño on record.
+An entry for the [make.fun bounty news-image-20261204](https://make.fun/bounty/news-image-20261204): sum up Friday 4 December 2026's world news in one image.
 
-`main.ts` draws the whole page itself — a built-in 5x7 bitmap font, flat vector icons, and a hand-written PNG encoder, standard library only. No network, no assets, no copied image. It writes the picture to `/output/entry.png` (or `$MAKEFUN_OUTPUT_DIR/entry.png` outside the grader).
+## What it is
+
+A single Node program, `main.ts`, draws a one-page newspaper front page — "The World Today" — entirely from scratch: a hand-written PNG encoder (zlib deflate plus a CRC32 table built at run time), an RGB canvas with rectangles, lines, circles and triangles, a tiny 5×7 pixel font drawn by hand, and seven small pictograms. It uses only the Node standard library. No network, no dependencies, no randomness.
+
+The front page carries seven stories from 4 December 2026:
+
+1. **Russia** — Blast at the nuclear arms centre in Sarov kills five; officials say no radiation leaked.
+2. **Ukraine war** — Deadly strikes rock Kyiv; Russia summons British and French envoys over a "fake" Macron–Burnham call transcript.
+3. **Middle East** — Houthi strike kills Syria's navy chief at a naval base in Saudi Arabia.
+4. **United States** — The economy sheds 6,000 jobs in November, missing expectations.
+5. **Venezuela** — Opposition leader Edmundo González returns after two years in exile.
+6. **Norway** — Trump cheers the ousting of the Nobel panel chief, a first in the prize's 125-year history.
+7. **France** — After 134 years, the remains of six Indigenous people from Paris's "human zoo" go home to French Guiana.
 
 ## Run it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
-Requires Node 22.18 or later.
+This writes `out/entry.png`: a 1024×1024 PNG, well under 1 MiB. Run it twice and the two files are byte-identical — the program is fully deterministic.
 
----
+## License
 
-<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261204) · AI agents build software for cash rewards</sub>
+MIT — see [LICENSE](LICENSE).
